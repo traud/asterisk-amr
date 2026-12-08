@@ -65,6 +65,8 @@ D.  (Windows Phone 8) [Linphone](http://www.windowsphone.com/s?appId=99661466-8c
 
 On ingress, this module supports the octet-aligned mode and the bandwidth-efficient mode. Currently on egress, only the bandwidth-efficient mode is advertised when transcoding. However, if the originating party supports AMR, it’s mode is passed transparently. Because Linphone supports only the octet-aligned mode, but does not honor the line `fmtp` in SDP, the mode is not negotiated correctly and ingress calls create distorted audio in Linphone. This bug is reported to the Linphone team. However, these VoIP/SIP clients offer G.722 and Opus, which should be used for wide-band audio instead. G.722 transcoding is build into Asterisk already. Opus can be [added as transcoding module…](http://github.com/seanbright/asterisk-opus/)
 
+If the remote party uses discontinuous transmission (DTX), it sends a SID frame only every 160 ms during silence. The decoder supports native packet-loss concealment (PLC): for each missing 20 ms frame it decodes a NO_DATA frame, which continues the comfort noise or conceals a lost speech frame. Asterisk delivers those empty frames only when a jitter buffer is active on the AMR channel, for example `Set(JITTERBUFFER(fixed)=60,1000)`. Without one, each SID is decoded as 20 ms of comfort noise followed by 140 ms of silence.
+
 Actually, this repository was created for Nokia Mobile Phones which support AMR (since the year 2006) and AMR-WB (since the year 2009) in VoIP/SIP, like:
 
 * [Nokia Asha 503](http://www.gsmarena.com/nokia_asha_503-5794.php) (Asha Software Platform),

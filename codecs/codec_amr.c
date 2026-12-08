@@ -185,18 +185,63 @@ static struct ast_frame *lintoamr_frameout(struct ast_trans_pvt *pvt)
 	return result;
 }
 
+/*
+ * Decode one NO_DATA frame (FT=15) per missing 20 ms slot.
+ *
+ * Called for an empty (interpolation) frame, which a jitter buffer delivers
+ * when no packet is due: discontinuous transmission (DTX) between SID frames,
+ * or a lost packet. The decoder then continues the comfort noise described by
+ * the last SID frame, or conceals the lost speech frame (3GPP TS 26.093 and
+ * TS 26.193). Without it, a far end in DTX (SID every 160 ms) results in one
+ * 20 ms frame of comfort noise followed by 140 ms of nothing.
+ */
+static int amrtolin_interpolate(struct ast_trans_pvt *pvt, struct ast_frame *f)
+{
+	struct amr_coder_pvt *apvt = pvt->pvt;
+	const unsigned int sample_rate = pvt->t->dst_codec.sample_rate;
+	const unsigned int frame_size = sample_rate / 50;
+	/* MIME storage format header: [F=0| FT=15 (NO_DATA) |Q=1|00] */
+	unsigned char no_data[1] = { (15 << 3) | (1 << 2) };
+	unsigned int frames = f->samples / frame_size;
+	unsigned int i;
+
+	if (!frames) {
+		frames = 1;
+	}
+
+	for (i = 0; i < frames; i++) {
+		if (8000 == sample_rate) {
+			Decoder_Interface_Decode(apvt->state, no_data, pvt->outbuf.i16 + pvt->datalen / 2, 0);
+		} else if (16000 == sample_rate) {
+			D_IF_decode(apvt->state, no_data, pvt->outbuf.i16 + pvt->datalen / 2, 0);
+		}
+		pvt->samples += frame_size;
+		pvt->datalen += frame_size * 2;
+	}
+
+	return 0;
+}
+
 static int amrtolin_framein(struct ast_trans_pvt *pvt, struct ast_frame *f)
 {
 	struct amr_coder_pvt *apvt = pvt->pvt;
 	const unsigned int sample_rate = pvt->t->dst_codec.sample_rate;
 	const unsigned int frame_size = sample_rate / 50;
 
-	struct amr_attr *attr = ast_format_get_attribute_data(f->subclass.format);
-	const int aligned = attr ? attr->octet_align : 0;
-	const unsigned char mode_next = *(unsigned char *) f->data.ptr >> 4;
+	struct amr_attr *attr;
+	int aligned;
+	unsigned char mode_next;
 	const int bad_frame = 0; /* ignored by underlying API anyway */
-	unsigned char temp[f->datalen];
+	unsigned char temp[f->datalen ? f->datalen : 1];
 	unsigned char *in = f->data.ptr;
+
+	if (!f->datalen || !f->data.ptr) {
+		return amrtolin_interpolate(pvt, f);
+	}
+
+	attr = ast_format_get_attribute_data(f->subclass.format);
+	aligned = attr ? attr->octet_align : 0;
+	mode_next = *(unsigned char *) f->data.ptr >> 4;
 
 	if (attr) {
 		if (8000 == sample_rate && mode_next <= 7) {
@@ -237,9 +282,9 @@ static int amrtolin_framein(struct ast_trans_pvt *pvt, struct ast_frame *f)
 	}
 
 	if (8000 == sample_rate) {
-		Decoder_Interface_Decode(apvt->state, in, pvt->outbuf.i16 + pvt->datalen, bad_frame);
+		Decoder_Interface_Decode(apvt->state, in, pvt->outbuf.i16 + pvt->datalen / 2, bad_frame);
 	} else if (16000 == sample_rate) {
-		D_IF_decode(apvt->state, in, pvt->outbuf.i16 + pvt->datalen, bad_frame);
+		D_IF_decode(apvt->state, in, pvt->outbuf.i16 + pvt->datalen / 2, bad_frame);
 	}
 
 	pvt->samples += frame_size;
@@ -302,6 +347,7 @@ static struct ast_translator amrtolin = {
 	.newpvt = amrtolin_new,
 	.framein = amrtolin_framein,
 	.destroy = amrtolin_destroy,
+	.native_plc = 1, /* empty frames from a jitter buffer reach amrtolin_framein */
 	.sample = amr_sample,
 	.desc_size = sizeof(struct amr_coder_pvt),
 	.buffer_samples = BUFFER_SAMPLES / 2,
@@ -348,6 +394,7 @@ static struct ast_translator amrtolin16 = {
 	.newpvt = amrtolin_new,
 	.framein = amrtolin_framein,
 	.destroy = amrtolin_destroy,
+	.native_plc = 1, /* empty frames from a jitter buffer reach amrtolin_framein */
 	.sample = amrwb_sample,
 	.desc_size = sizeof(struct amr_coder_pvt),
 	.buffer_samples = BUFFER_SAMPLES,
